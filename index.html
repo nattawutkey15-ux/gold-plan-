@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="th"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>แผนเทรดทอง</title>
+<style>
+:root{--bg:#f6f5f1;--card:#fff;--tx:#1d1d1b;--mu:#6b6a65;--ln:#e2e0d8;--up:#14825f;--dn:#c23b3b;--ac:#9a6b00}
+@media(prefers-color-scheme:dark){:root{--bg:#141413;--card:#1f1f1d;--tx:#eeede8;--mu:#a3a29b;--ln:#34342f;--up:#45c297;--dn:#f07070;--ac:#e0b04a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.6 system-ui,sans-serif;padding:16px;max-width:760px;margin-inline:auto}
+h1{font-size:20px;margin:0}h2{font-size:15px;margin:0 0 8px}
+.card{background:var(--card);border:1px solid var(--ln);border-radius:12px;padding:14px;margin-top:12px}
+.mu{color:var(--mu);font-size:13px}.big{font-size:22px;font-weight:600}
+canvas{width:100%;height:360px;display:block}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+label{font-size:13px;color:var(--mu);display:block}
+input,textarea,button{font:inherit;width:100%;padding:8px;border-radius:8px;border:1px solid var(--ln);background:var(--bg);color:var(--tx)}
+button{cursor:pointer;margin-top:8px}
+table{width:100%;border-collapse:collapse}td{padding:4px 0;border-bottom:1px solid var(--ln)}td+td{text-align:right}
+</style></head><body>
+<h1>แผนเทรดทอง</h1>
+<div class="mu" id="status" aria-live="polite">กำลังโหลดราคา…</div>
+<div class="card"><div class="mu">แผนตอนนี้</div><div class="big" id="head">-</div><div id="plan"></div></div>
+<div class="card"><canvas id="cv" role="img" aria-label="กราฟทอง 15 นาที พร้อมโซนและจุด SL TP"></canvas>
+<div class="mu">แดง = Supply H1, เขียว = Demand H1, เส้นส้ม = รอรีเทส, น้ำเงิน = จุดเข้า</div></div>
+<div class="card"><h2>ผลย้อนหลังจากข้อมูลที่โหลด</h2><table id="stats"></table><div class="mu">หักต้นทุนตามที่ตั้ง ถ้าแท่งเดียวโดนทั้ง SL และ TP นับว่าแพ้</div></div>
+<div class="card"><h2>ตั้งค่า</h2>
+<div class="row">
+<label>ทุน ($)<input id="capital" type="number" value="7500"></label>
+<label>เสี่ยงต่อออเดอร์ % (สูงสุด 2)<input id="risk" type="number" value="1" step="0.1" max="2"></label>
+<label>ต้นทุนไปกลับ ($/ออนซ์)<input id="cost" type="number" value="0.3" step="0.05"></label>
+<label>ส่วนต่างจากโบรก ($)<input id="offset" type="number" value="0" step="0.1"></label>
+</div>
+<label>ราคาทองในโบรกตอนนี้ (ใส่แล้วกดปรับ)<input id="broker" type="number" step="0.01"></label>
+<button id="calib">ปรับราคาให้ตรงโบรก</button>
+<label>ข่าวแรง เวลาไทย (บรรทัดละ 1 ข่าว: ปปปป-ดด-วว ชช:นน)<textarea id="news" rows="4">2027-01-08 20:30
+2027-01-13 20:30
+2027-01-28 02:00</textarea></label></div>
+<div class="card"><h2>ส่งแผนเข้า Telegram</h2>
+<label>Bot token<input id="token" type="password" autocomplete="off"></label>
+<label>Chat ID<input id="chat" inputmode="numeric"></label>
+<button id="test">ส่งข้อความทดสอบ</button><div class="mu" id="tg" aria-live="polite">ส่งเมื่อมีสัญญาณใหม่ และเฉพาะตอนที่หน้านี้เปิดอยู่</div></div>
+<p class="mu">ราคามาจาก PAXG/USDT ซึ่งอิงทองแต่ไม่เท่ากับราคาโบรก ตรวจราคาจริงก่อนส่งคำสั่งทุกครั้ง ระบบนี้ยังไม่ได้พิสูจน์ว่ากำไร ไม่ใช่คำแนะนำการลงทุน</p>
+<script>
+const $=id=>document.getElementById(id), M15=9e5,H1=36e5,H4=144e5;
+const store={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
+const FIELDS=['capital','risk','cost','offset','news','token','chat'];
+FIELDS.forEach(k=>{const v=store.get('g_'+k);if(v!==null)$(k).value=v;$(k).addEventListener('change',()=>{store.set('g_'+k,$(k).value);if(data)render()})});
+let data=null,busy=false;
+const ny=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',hourCycle:'h23'});
+// ตัดช่วงที่ตลาดทองปิด (PAXG ซื้อขาย 24 ชม.)
+function goldOpen(t){const p=Object.fromEntries(ny.formatToParts(t).map(x=>[x.type,x.value])),h=+p.hour,d=p.weekday;
+ if(d==='Sat')return false;if(d==='Sun')return h>=18;if(d==='Fri')return h<17;return h!==17}
+const th=t=>new Date(t+7*36e5), dayKey=t=>th(t).toISOString().slice(0,10), hm=t=>th(t).toISOString().slice(11,16);
+const fmtT=t=>dayKey(t).slice(5).split('-').reverse().join('/')+' '+hm(t);
+async function klines(iv,ms,pages){let end='',all=[];
+ for(let i=0;i<pages;i++){const r=await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=PAXGUSDT&interval=${iv}&limit=1000${end}`);
+  if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();if(!j.length)break;
+  all=j.concat(all);end='&endTime='+(j[0][0]-1);if(j.length<1000)break}
+ return all.map(k=>({t:+k[0],o:+k[1],h:+k[2],l:+k[3],c:+k[4],end:+k[0]+ms}))}
+async function load(){if(busy)return;busy=true;
+ try{const [m,h,f]=await Promise.all([klines('15m',M15,data?1:6),klines('1h',H1,2),klines('4h',H4,1)]);
+  const map=new Map((data?data.m:[]).concat(m).map(b=>[b.t,b]));
+  data={m:[...map.values()].sort((a,b)=>a.t-b.t),h,f,at:Date.now()};render()}
+ catch(e){$('status').textContent='โหลดราคาไม่สำเร็จ ('+e.message+') '+(data?'กำลังแสดงข้อมูลเก่า อย่าใช้เข้าออเดอร์':'ลองเปิดใหม่หรือเปลี่ยนเครือข่าย')}
+ finally{busy=false}}
+const pivotAt=(a,i,n,key,s)=>{const c=i-n;if(c<n)return null;for(let k=c-n;k<=i;k++)if(k!==c&&s*a[k][key]>=s*a[c][key])return null;return a[c][key]};
+function trendSeries(a){let sh=null,sl=null,tr=0;return a.map((b,i)=>{const p=pivotAt(a,i,3,'h',1),q=pivotAt(a,i,3,'l',-1);if(p!==null)sh=p;if(q!==null)sl=q;
+ if(sh!==null&&b.c>sh)tr=1;else if(sl!==null&&b.c<sl)tr=-1;return{end:b.end,tr}})}
+function zoneList(a){let atr=null,out=[];for(let i=1;i<a.length;i++){const b=a[i],p=a[i-1],tr=Math.max(b.h-b.l,Math.abs(b.h-p.c),Math.abs(b.l-p.c)),prev=atr;
+ atr=atr===null?tr:(atr*13+tr)/14;if(i<15)continue;const body=Math.abs(b.c-b.o),small=Math.abs(p.c-p.o)<=.5*prev;if(body<1.5*prev)continue;
+ if(b.c>b.o&&b.c>p.h&&(p.c<p.o||small))out.push({s:1,hi:p.h,lo:p.l,born:b.end,t:p.t});
+ if(b.c<b.o&&b.c<p.l&&(p.c>p.o||small))out.push({s:-1,hi:p.h,lo:p.l,born:b.end,t:p.t})}return out}
+function run(cfg){const now=data.at,off=cfg.offset;
+ const adj=a=>a.filter(b=>b.end<=now&&goldOpen(b.t)).map(b=>({...b,o:b.o+off,h:b.h+off,l:b.l+off,c:b.c+off}));
+ const m=adj(data.m),ts=trendSeries(adj(data.f)),zs=zoneList(adj(data.h));
+ let ti=0,zi=0,trend=0,zones=[],ph=null,pl=null,set=null,open=null,trades=[],day={},week={};
+ for(let i=1;i<m.length;i++){const b=m[i],prev=m[i-1];
+  while(ti<ts.length&&ts[ti].end<=b.end)trend=ts[ti++].tr;
+  while(zi<zs.length&&zs[zi].born<=b.end)zones.push(zs[zi++]);
+  zones=zones.filter(z=>z.s>0?b.c>=z.lo:b.c<=z.hi);
+  const p=pivotAt(m,i,3,'h',1),q=pivotAt(m,i,3,'l',-1);if(p!==null)ph=p;if(q!==null)pl=q;
+  if(open){const s=open.s,hitSL=s>0?b.l<=open.sl:b.h>=open.sl,hitTP=s>0?b.h>=open.tp:b.l<=open.tp;
+   if(hitSL||hitTP){const exit=hitSL?(s>0?Math.min(b.o,open.sl):Math.max(b.o,open.sl)):open.tp;
+    open.r=(s*(exit-open.entry)-cfg.cost)/open.dist;open.out=b.end;const k=dayKey(b.t),w=weekKey(b.t);
+    day[k]=day[k]||{n:0,loss:0};if(open.r<0)day[k].loss++;week[w]=(week[w]||0)+open.r;open=null}}
+  const bear=pl!==null&&ph!==null&&b.c<pl&&prev.c>=pl&&ph>b.c, bull=ph!==null&&pl!==null&&b.c>ph&&prev.c<=ph&&pl<b.c;
+  if(bear||bull){const s=bull?1:-1;set=s===trend?{s,level:bull?ph:pl,limit:bull?pl-1:ph+1,age:0,touched:false,t:b.t}:null;continue}
+  if(!set)continue;set.age++;
+  if(set.s>0?b.l<=set.level:b.h>=set.level)set.touched=true;
+  if((set.s>0?b.l<=set.limit:b.h>=set.limit)||set.age>32||set.s!==trend){set=null;continue}
+  const s=set.s,confirm=set.touched&&s*(b.c-b.o)>0&&s*(b.c-set.level)>0;if(!confirm)continue;
+  const dist=Math.abs(b.c-set.limit),k=dayKey(b.t),d=day[k]=day[k]||{n:0,loss:0};
+  const blocked=zones.some(z=>z.s===-s&&(s>0?z.lo<=b.c+dist&&z.hi>=b.c:z.hi>=b.c-dist&&z.lo<=b.c));
+  const inZone=zones.some(z=>z.s===s&&z.lo<=Math.max(set.level,set.limit)&&z.hi>=Math.min(set.level,set.limit));
+  if(!open&&!blocked&&dist>=3&&dist<=20&&inSession(b.end)&&!newsBlock(b.end,cfg.news)&&d.n<2&&d.loss<2&&(week[weekKey(b.t)]||0)*cfg.risk>-5){
+   open={s,entry:b.c,sl:set.limit,tp:b.c+s*2*dist,dist,time:b.end,grade:inZone?'A':'B'};trades.push(open);d.n++}
+  set=null}
+ return{m,zones,trend,set,open,trades,ph,pl}}
+const weekKey=t=>Math.floor((th(t).getTime()/864e5+3)/7);
+const inSession=t=>th(t).getUTCHours()>=14;
+const newsBlock=(t,list)=>list.some(n=>t>=n-18e5&&t<=n+36e5);
+function config(){return{capital:+$('capital').value||0,risk:Math.min(Math.max(+$('risk').value||0,0),2),cost:+$('cost').value||0,offset:+$('offset').value||0,
+ news:$('news').value.split('\n').map(x=>Date.parse(x.trim().replace(' ','T')+':00+07:00')).filter(x=>!isNaN(x))}}
+const line=(a,b)=>{const p=document.createElement('div');p.textContent=a+(b!==undefined?': '+b:'');return p};
+const px=v=>v.toFixed(2), side=s=>s>0?'BUY':'SELL';
+let R=null,cfg=null;
+function render(){cfg=config();R=run(cfg);const last=R.m[R.m.length-1],raw=data.m[data.m.length-1];
+ if(!last){$('status').textContent='ยังไม่มีข้อมูลพอ';return}
+ const live=raw.c+cfg.offset,closed=!goldOpen(data.at),stale=data.at-raw.t>2*M15;
+ $('status').textContent=`${px(live)} · อัปเดต ${hm(data.at)} น. · ${closed?'ตลาดทองปิด':stale?'ข้อมูลล่าช้า':'H4 '+(R.trend>0?'ขาขึ้น':R.trend<0?'ขาลง':'ยังไม่ชัด')}`;
+ const out=[];let head;const o=R.open,s=R.set;
+ if(closed){head='ตลาดปิด ไม่มีแผนเข้า'}
+ else if(stale){head='ข้อมูลล่าช้า ห้ามใช้เข้าออเดอร์'}
+ else if(o){const lot=Math.floor(cfg.capital*cfg.risk/100/o.dist)/100,fresh=o.time===last.end;
+  head=(fresh?'สัญญาณใหม่ ':'สัญญาณยังเปิดอยู่ (อย่าไล่ราคา) ')+side(o.s)+' เกรด '+o.grade;
+  out.push(line('เวลา',fmtT(o.time)),line('เข้า',px(o.entry)),line('SL',px(o.sl)),line('TP',px(o.tp)),line('Lot',lot>=.01?lot.toFixed(2):'ทุนไม่พอ ข้าม'),line('ความมั่นใจ',o.grade==='A'?'กลาง (อยู่ในโซน H1)':'ต่ำถึงกลาง (ไม่อยู่ในโซน)'));
+  if(fresh)notify(o,lot)}
+ else if(s){head='รอรีเทส '+side(s.s);if(s.touched)head='รีเทสแล้ว รอแท่งยืนยัน '+side(s.s);out.push(line(s.touched?'เส้นรีเทส':'รอราคากลับมาที่',px(s.level)),line('แล้วรอแท่ง 15m '+(s.s>0?'เขียวปิดเหนือเส้น':'แดงปิดใต้เส้น')),line('ยกเลิกถ้าถึง',px(s.limit)))}
+ else if(!R.trend){head='ยังไม่เทรด: H4 ไม่ชัด'}
+ else{const lv=R.trend>0?R.ph:R.pl;head='รอเบรกโครงสร้าง';out.push(line('หาแต่',side(R.trend)),line('รอแท่ง 15m ปิด'+(R.trend>0?'เหนือ':'ใต้'),lv===null?'-':px(lv)))}
+ if(!closed&&!o){if(!inSession(data.at))out.push(line('ตอนนี้อยู่นอกช่วงเข้า (14:00–23:59 น.)'));if(newsBlock(data.at,cfg.news))out.push(line('อยู่ในช่วงข่าวแรง ห้ามเข้า'))}
+ if(!cfg.news.some(n=>n>data.at))out.push(line('รายการข่าวหมดแล้ว ใส่ข่าวรอบใหม่ในตั้งค่า'));
+ $('head').textContent=head;$('plan').replaceChildren(...out);stats();draw()}
+function stats(){const done=R.trades.filter(t=>t.r!==undefined),rows=[];
+ const sum=a=>a.reduce((x,t)=>x+t.r,0);
+ const row=(name,a)=>rows.push([name,a.length?`${a.length} ออเดอร์ · ชนะ ${Math.round(100*a.filter(t=>t.r>0).length/a.length)}% · ${(sum(a)/a.length).toFixed(2)}R`:'ยังไม่มี']);
+ row('ทั้งหมด',done);row('เกรด A',done.filter(t=>t.grade==='A'));row('เกรด B',done.filter(t=>t.grade==='B'));
+ if(R.m.length)rows.push(['ช่วงข้อมูล',dayKey(R.m[0].t)+' ถึง '+dayKey(R.m[R.m.length-1].t)]);
+ $('stats').replaceChildren(...rows.map(r=>{const tr=document.createElement('tr');r.forEach(v=>{const td=document.createElement('td');td.textContent=v;tr.append(td)});return tr}))}
+function draw(){const c=$('cv'),w=c.clientWidth,h=c.clientHeight,d=devicePixelRatio||1;c.width=w*d;c.height=h*d;const g=c.getContext('2d');g.scale(d,d);
+ const css=k=>getComputedStyle(document.documentElement).getPropertyValue(k),a=R.m.slice(-96),o=R.open,s=R.set;
+ let lo=Math.min(...a.map(b=>b.l)),hi=Math.max(...a.map(b=>b.h));if(o){lo=Math.min(lo,o.sl,o.tp);hi=Math.max(hi,o.sl,o.tp)}if(s){lo=Math.min(lo,s.limit);hi=Math.max(hi,s.limit)}
+ const pad=(hi-lo)*.05||1;lo-=pad;hi+=pad;const W=w-62,y=v=>h-(v-lo)/(hi-lo)*h,step=W/a.length;
+ R.zones.filter(z=>z.hi>lo&&z.lo<hi).forEach(z=>{g.fillStyle=z.s>0?'rgba(20,150,110,.18)':'rgba(200,60,60,.18)';g.fillRect(0,y(z.hi),W,y(z.lo)-y(z.hi))});
+ a.forEach((b,i)=>{const x=i*step+step/2;g.strokeStyle=g.fillStyle=css(b.c>=b.o?'--up':'--dn');g.beginPath();g.moveTo(x,y(b.h));g.lineTo(x,y(b.l));g.stroke();
+  g.fillRect(x-step*.33,y(Math.max(b.o,b.c)),step*.66,Math.max(1,Math.abs(y(b.o)-y(b.c))))});
+ g.font='11px system-ui';
+ const level=(v,col,txt)=>{g.strokeStyle=g.fillStyle=col;g.lineWidth=1.5;g.beginPath();g.moveTo(0,y(v));g.lineTo(W,y(v));g.stroke();g.fillText(txt,W+3,y(v)+4);g.lineWidth=1};
+ if(o){level(o.entry,'#3b7ddd','เข้า '+o.entry.toFixed(0));level(o.sl,css('--dn'),'SL '+o.sl.toFixed(0));level(o.tp,css('--up'),'TP '+o.tp.toFixed(0))}
+ else if(s){level(s.level,'#e08a1e','รอ '+s.level.toFixed(0));level(s.limit,css('--dn'),'เลิก '+s.limit.toFixed(0))}
+ else{g.fillStyle=css('--mu');g.fillText(hi.toFixed(0),W+3,12);g.fillText(a[a.length-1].c.toFixed(0),W+3,y(a[a.length-1].c)+4);g.fillText(lo.toFixed(0),W+3,h-4)}}
+async function send(text){const token=$('token').value.trim(),chat=$('chat').value.trim();if(!token||!chat){$('tg').textContent='ใส่ Bot token และ Chat ID ก่อน';return false}
+ try{const r=await fetch(`https://api.telegram.org/bot${token}/sendMessage`,{method:'POST',body:new URLSearchParams({chat_id:chat,text})});
+  $('tg').textContent=r.ok?'ส่งแล้ว '+hm(Date.now())+' น.':'Telegram ปฏิเสธ ตรวจ token และ Chat ID';return r.ok}catch(e){$('tg').textContent='ส่งไม่สำเร็จ';return false}}
+let sending=false;
+async function notify(o,lot){const key=String(o.time);if(sending||store.get('g_sent')===key||!$('token').value)return;sending=true;
+ const ok=await send(`${side(o.s)} ทอง เกรด ${o.grade}\nเข้า ${px(o.entry)}\nSL ${px(o.sl)}\nTP ${px(o.tp)}\nLot ${lot.toFixed(2)}\nเวลา ${fmtT(o.time)}\nตรวจราคาในโบรกก่อนเข้า`);
+ if(ok)store.set('g_sent',key);sending=false}
+$('test').onclick=()=>send('ทดสอบจากหน้าแผนเทรดทอง');
+$('calib').onclick=()=>{const v=+$('broker').value;if(!v||!data)return;$('offset').value=(v-data.m[data.m.length-1].c).toFixed(2);store.set('g_offset',$('offset').value);render()};
+addEventListener('resize',()=>{if(R)draw()});
+load();setInterval(load,30000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
+</script></body></html>
