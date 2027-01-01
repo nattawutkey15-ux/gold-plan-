@@ -47,7 +47,9 @@ FIELDS.forEach(k=>{const v=store.get('g_'+k);if(v!==null)$(k).value=v;$(k).addEv
 let data=null,busy=false;
 const ny=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',hourCycle:'h23'});
 // ตัดช่วงที่ตลาดทองปิด (PAXG ซื้อขาย 24 ชม.)
-function goldOpen(t){const p=Object.fromEntries(ny.formatToParts(t).map(x=>[x.type,x.value])),h=+p.hour,d=p.weekday;
+const md=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',month:'2-digit',day:'2-digit'});
+// วันหยุดตลาดทอง: คริสต์มาส และปีใหม่ (รอบซื้อขายเริ่ม 18:00 น. ของวันก่อนหน้า)
+function goldOpen(t){if(['12-25','01-01'].includes(md.format(t+216e5)))return false;const p=Object.fromEntries(ny.formatToParts(t).map(x=>[x.type,x.value])),h=+p.hour,d=p.weekday;
  if(d==='Sat')return false;if(d==='Sun')return h>=18;if(d==='Fri')return h<17;return h!==17}
 const th=t=>new Date(t+7*36e5), dayKey=t=>th(t).toISOString().slice(0,10), hm=t=>th(t).toISOString().slice(11,16);
 const fmtT=t=>dayKey(t).slice(5).split('-').reverse().join('/')+' '+hm(t);
@@ -63,8 +65,9 @@ async function load(){if(busy)return;busy=true;
  catch(e){$('status').textContent='โหลดราคาไม่สำเร็จ ('+e.message+') '+(data?'กำลังแสดงข้อมูลเก่า อย่าใช้เข้าออเดอร์':'ลองเปิดใหม่หรือเปลี่ยนเครือข่าย')}
  finally{busy=false}}
 const pivotAt=(a,i,n,key,s)=>{const c=i-n;if(c<n)return null;for(let k=c-n;k<=i;k++)if(k!==c&&s*a[k][key]>=s*a[c][key])return null;return a[c][key]};
-function trendSeries(a){let sh=null,sl=null,tr=0;return a.map((b,i)=>{const p=pivotAt(a,i,3,'h',1),q=pivotAt(a,i,3,'l',-1);if(p!==null)sh=p;if(q!==null)sl=q;
- if(sh!==null&&b.c>sh)tr=1;else if(sl!==null&&b.c<sl)tr=-1;return{end:b.end,tr}})}
+function trendSeries(a){let sh=null,sl=null,tr=0,ema=null;return a.map((b,i)=>{ema=ema===null?b.c:ema+(b.c-ema)*2/51;const p=pivotAt(a,i,3,'h',1),q=pivotAt(a,i,3,'l',-1);if(p!==null)sh=p;if(q!==null)sl=q;
+ if(sh!==null&&b.c>sh)tr=1;else if(sl!==null&&b.c<sl)tr=-1;// เป็นเทรนด์เมื่อโครงสร้างและ EMA50 อยู่ฝั่งเดียวกันเท่านั้น
+ return{end:b.end,tr:i>=49&&tr*(b.c-ema)>0?tr:0}})}
 function zoneList(a){let atr=null,out=[];for(let i=1;i<a.length;i++){const b=a[i],p=a[i-1],tr=Math.max(b.h-b.l,Math.abs(b.h-p.c),Math.abs(b.l-p.c)),prev=atr;
  atr=atr===null?tr:(atr*13+tr)/14;if(i<15)continue;const body=Math.abs(b.c-b.o),small=Math.abs(p.c-p.o)<=.5*prev;if(body<1.5*prev)continue;
  if(b.c>b.o&&b.c>p.h&&(p.c<p.o||small))out.push({s:1,hi:p.h,lo:p.l,born:b.end,t:p.t});
@@ -115,7 +118,7 @@ function render(){cfg=config();R=run(cfg);const last=R.m[R.m.length-1],raw=data.
   out.push(line('เวลา',fmtT(o.time)),line('เข้า',px(o.entry)),line('SL',px(o.sl)),line('TP',px(o.tp)),line('Lot',lot>=.01?lot.toFixed(2):'ทุนไม่พอ ข้าม'),line('ความมั่นใจ',o.grade==='A'?'กลาง (อยู่ในโซน H1)':'ต่ำถึงกลาง (ไม่อยู่ในโซน)'));
   if(fresh)notify(o,lot)}
  else if(s){head='รอรีเทส '+side(s.s);if(s.touched)head='รีเทสแล้ว รอแท่งยืนยัน '+side(s.s);out.push(line(s.touched?'เส้นรีเทส':'รอราคากลับมาที่',px(s.level)),line('แล้วรอแท่ง 15m '+(s.s>0?'เขียวปิดเหนือเส้น':'แดงปิดใต้เส้น')),line('ยกเลิกถ้าถึง',px(s.limit)))}
- else if(!R.trend){head='ยังไม่เทรด: H4 ไม่ชัด'}
+ else if(!R.trend){head='ยังไม่เทรด: H4 ไม่ชัด';out.push(line('ต้องรอให้โครงสร้าง H4 และเส้น EMA50 อยู่ฝั่งเดียวกัน'))}
  else{const lv=R.trend>0?R.ph:R.pl;head='รอเบรกโครงสร้าง';out.push(line('หาแต่',side(R.trend)),line('รอแท่ง 15m ปิด'+(R.trend>0?'เหนือ':'ใต้'),lv===null?'-':px(lv)))}
  if(!closed&&!o){if(!inSession(data.at))out.push(line('ตอนนี้อยู่นอกช่วงเข้า (14:00–23:59 น.)'));if(newsBlock(data.at,cfg.news))out.push(line('อยู่ในช่วงข่าวแรง ห้ามเข้า'))}
  if(!cfg.news.some(n=>n>data.at))out.push(line('รายการข่าวหมดแล้ว ใส่ข่าวรอบใหม่ในตั้งค่า'));
